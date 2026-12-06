@@ -1,0 +1,117 @@
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{--bg:#0f1218;--card:#171c26;--tx:#e6e9ef;--mu:#9aa4b5;--pr:#7c5cff;--bd:#2a3144;--ok:#2fbf71;--bad:#ff6b6b}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--tx);font:16px/1.45 system-ui,sans-serif;padding:12px;max-width:640px;margin:auto}
+h2{margin:8px 0}.card{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:12px;margin:10px 0}.mu{color:var(--mu);font-size:13px}
+button{font:inherit;color:var(--tx);background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:10px 14px;margin:3px 2px}button.pri{background:var(--pr);border-color:var(--pr);color:#fff}
+button.on{background:var(--pr);border-color:var(--pr);color:#fff}button.w{width:100%}
+input,select,textarea{width:100%;font:inherit;color:var(--tx);background:#0f1218;border:1px solid var(--bd);border-radius:8px;padding:10px;margin:3px 0}textarea{min-height:110px}
+label{display:block;font-size:13px;color:var(--mu);margin-top:8px}.top{display:flex;align-items:center;gap:8px}.top b{flex:1}
+.row{display:flex;justify-content:space-between;align-items:center}.row>div{flex:1}pre{white-space:pre-wrap;font:13px/1.4 system-ui;margin:6px 0}
+#fw{position:relative}#fr{width:100%;height:68vh;border:1px solid var(--bd);border-radius:10px;background:#000}
+#fw.fs{position:fixed;inset:0;z-index:50;background:#000}#fw.fs #fr{height:100%;border:0;border-radius:0}#fx{position:absolute;right:6px;top:6px;opacity:.85}
+#busy{position:fixed;inset:0;background:#000b;z-index:80;display:flex;align-items:center;justify-content:center;text-align:center;padding:30px}#busy[hidden]{display:none}
+.err{color:var(--bad)}.ok{color:var(--ok)}.spin{width:34px;height:34px;border:4px solid #fff3;border-top-color:#fff;border-radius:50%;animation:s 1s linear infinite;margin:0 auto 12px}@keyframes s{to{transform:rotate(360deg)}}
+</style></head><body><div id="app"></div><div id="busy" hidden><div><div class="spin"></div><div id="bm"></div><div class="mu" style="margin-top:8px">Keep this screen open</div></div></div>
+<script>
+const $=s=>document.querySelector(s),N=window.Native;
+const esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const kv={get(k){const v=N.get(k);try{return v?JSON.parse(v):null}catch(e){return null}},set(k,o){N.put(k,JSON.stringify(o))}};
+const PRE={claude:{n:'Claude (Anthropic)',kind:'claude',m:'claude-sonnet-5-5',b:''},openai:{n:'OpenAI (ChatGPT)',kind:'openai',m:'gpt-4o',b:'https://api.openai.com/v1'},deepseek:{n:'DeepSeek',kind:'openai',m:'deepseek-chat',b:'https://api.deepseek.com/v1'},gemini:{n:'Gemini (Google)',kind:'gemini',m:'gemini-2.0-flash',b:''}};
+let S=Object.assign({provider:'claude',key:'',model:PRE.claude.m,base:''},kv.get('settings')||{});
+let games=kv.get('games')||[],G=null,errs=[],idea='',Qs=[],ans=[],view='home',aid=0;const pend={};
+
+/* ---------- AI plumbing ---------- */
+function ai(system,messages,maxTokens){return new Promise((ok,no)=>{if(!S.key)return no(new Error('Add your API key in Settings first.'));const id='a'+(++aid)+Date.now();pend[id]={ok,no};N.ai(id,PRE[S.provider].kind,S.base,S.key,S.model,system,JSON.stringify(messages),maxTokens||16000)})}
+function busy(m){$('#bm').textContent=m;$('#busy').hidden=false}function idle(){$('#busy').hidden=true}
+function fail(e){idle();alert(e&&e.message?e.message:String(e))}
+window.onNative=(ev,d)=>{
+ if(ev==='ai'){const p=pend[d.id];if(!p)return;delete pend[d.id];d.ok?p.ok(N.get('ai_'+d.id)):p.no(new Error(d.error))}
+ else if(ev==='status'){const b=$('#bs');if(b)b.textContent=d}
+ else if(ev==='error'){const b=$('#bs');if(b)b.innerHTML='<span class="err">'+esc(d)+'</span>';else alert(d)}
+ else if(ev==='built'){const b=$('#bs');if(b)b.innerHTML='<span class="ok">✅ '+esc(d.name)+' saved to '+esc(d.path)+'. Tap Install.</span>'}
+};
+function extractJSON(t){const a=t.indexOf('{'),b=t.lastIndexOf('}');if(a<0||b<a)throw new Error('The AI did not return the expected answer. Try again.');return JSON.parse(t.slice(a,b+1))}
+function extractHTML(t){
+ const m=/```(?:html)?\s*([\s\S]*?)```/i.exec(t);let s=m&&/<html|<!doctype/i.test(m[1])?m[1]:t;
+ const a=s.search(/<!doctype html|<html/i);if(a<0)throw new Error('The AI did not return a game (no HTML found). Try again.');
+ s=s.slice(a);const e=s.toLowerCase().lastIndexOf('</html>');
+ if(e<0)throw new Error('The reply was cut off before the game finished. Try again, or ask for a simpler game.');
+ return s.slice(0,e+7).trim();
+}
+
+/* ---------- prompts (the studio workflow) ---------- */
+const Q_SYS='You are a game director for small touch-screen games. The player described a game idea. Ask ONE round of 4 to 5 short questions that shape the game: how it feels and is controlled by touch, how it looks, how hard it is, what the goal and the way to lose are, and one choice specific to the genre. Each question has 2 to 4 short options; the first option is the usual choice. Also give a short game title. Return ONLY JSON: {"title":"...","questions":[{"q":"...","options":["...","..."]}]}';
+const B_SYS='Write a one-page game brief in markdown for a small touch-screen browser game. Sections: # Title, ## Pitch (2 sentences, keep the player\'s own words), ## Look (flat colours and drawn shapes, no emoji art, nothing copied from other games), ## First minute, ## Core loop and touch controls, ## Challenge (how it gets harder; never trivially easy), ## Features for the first build, ## Later, ## Keep (things that must never change), ## Avoid. Be concrete and short. Return ONLY the markdown.';
+const BUILD_SYS='You build small, polished, playable mobile web games as ONE self-contained HTML file. Rules: no external files, libraries, fonts or network requests; HTML, CSS and JS inline; include a viewport meta tag; one full-screen canvas that resizes with the window and is devicePixelRatio aware; TOUCH controls first (tap, drag or on-screen buttons drawn on the canvas), keyboard as a bonus; every figure is drawn with canvas shapes or paths (no emoji art, nothing copied from other games); a title screen, a clear goal, a score, a game-over screen and instant restart; a game loop with clamped delta time; difficulty that ramps and is not trivially easy; pause when the page is hidden; best score kept in localStorage; simple sound with WebAudio started after the first touch. Return ONLY the complete HTML document, with no markdown fences and no commentary.';
+const CHANGE_SYS=BUILD_SYS+' You are given the brief, the current game and a request. Apply the request. Keep everything the brief lists under Keep, never add what it lists under Avoid, and do not remove features that were not mentioned. Return the COMPLETE updated HTML document.';
+const HOOK='<script>window.onerror=function(m,s,l){parent.postMessage({gferr:m+" (line "+l+")"},"*")};var __ce=console.error;console.error=function(){parent.postMessage({gferr:[].join.call(arguments," ")},"*");__ce.apply(console,arguments)}<\/script>';
+const hook=h=>/<head[^>]*>/i.test(h)?h.replace(/<head[^>]*>/i,m=>m+HOOK):HOOK+h;
+
+/* ---------- screens ---------- */
+function home(){view='home';
+ $('#app').innerHTML=`<div class="top"><h2 style="flex:1">🎮 Game Studio</h2><button id="st">⚙</button></div><p class="mu">Describe a game. The studio asks a few questions, writes a one-page brief, builds a playable game, lets you change it by asking, and turns it into an APK.</p><button class="pri w" id="nw">＋ New game</button>`+
+ (games.length?games.map(g=>`<div class="card row"><div data-o="${g.id}"><b>${esc(g.title)}</b><div class="mu">${new Date(g.t).toLocaleDateString()}</div></div><button data-d="${g.id}">🗑</button></div>`).join(''):'<p class="mu">No games yet.</p>');
+ $('#st').onclick=settings;$('#nw').onclick=newGame;
+ $('#app').onclick=e=>{const o=e.target.closest('[data-o]');if(o)return openGame(o.dataset.o);const d=e.target.closest('[data-d]');if(d&&confirm('Delete this game?')){games=games.filter(g=>g.id!==d.dataset.d);N.del('g_'+d.dataset.d);kv.set('games',games);home()}};
+}
+function settings(){view='settings';
+ $('#app').innerHTML=`<div class="top"><button id="bk">←</button><h2>Settings</h2></div><div class="card"><label>AI provider</label><select id="pv">${Object.keys(PRE).map(k=>`<option value="${k}" ${S.provider===k?'selected':''}>${PRE[k].n}</option>`).join('')}</select>
+ <label>API key (stored only on this phone)</label><input id="ky" type="password" value="${esc(S.key)}" placeholder="Paste your key"><label>Model name</label><input id="md" value="${esc(S.model)}"><label>Server address (only for OpenAI-compatible)</label><input id="bs2" value="${esc(S.base)}">
+ <p class="mu">The AI provider charges you for each request. A game build is one large request. If a model name is rejected, copy the current name from your provider's website.</p><button class="pri w" id="sv">Save</button><button class="w" id="ts">Test connection</button><div id="tr"></div></div>`;
+ $('#bk').onclick=home;
+ $('#pv').onchange=e=>{const p=PRE[e.target.value];$('#md').value=p.m;$('#bs2').value=p.b};
+ const read=()=>{S={provider:$('#pv').value,key:$('#ky').value.trim(),model:$('#md').value.trim(),base:$('#bs2').value.trim()};kv.set('settings',S)};
+ $('#sv').onclick=()=>{read();home()};
+ $('#ts').onclick=async()=>{read();$('#tr').textContent='Testing…';try{const t=await ai('Reply with the single word OK.',[{role:'user',content:'ping'}],20);$('#tr').innerHTML='<span class="ok">✅ Connected: '+esc(t.slice(0,40))+'</span>'}catch(e){$('#tr').innerHTML='<span class="err">'+esc(e.message)+'</span>'}};
+}
+function newGame(){view='new';
+ $('#app').innerHTML=`<div class="top"><button id="bk">←</button><h2>New game</h2></div><div class="card"><label>What game do you want?</label><textarea id="id" placeholder="e.g. a fishing game where the rare fish only bite at dusk"></textarea><button class="pri w" id="nx">Next</button></div>`;
+ $('#bk').onclick=home;
+ $('#nx').onclick=async()=>{idea=$('#id').value.trim();if(!idea)return;busy('Thinking of questions…');try{const j=extractJSON(await ai(Q_SYS,[{role:'user',content:'Game idea: '+idea}],2000));idle();questions(j)}catch(e){fail(e)}};
+}
+function questions(j){view='q';Qs=j.questions||[];ans=Qs.map(q=>q.options[0]);
+ $('#app').innerHTML=`<div class="top"><button id="bk">←</button><h2>${esc(j.title||'Your game')}</h2></div>`+Qs.map((q,i)=>`<div class="card"><b>${esc(q.q)}</b><div>${q.options.map((o,k)=>`<button data-q="${i}" data-k="${k}" class="${k===0?'on':''}">${esc(o)}</button>`).join('')}</div></div>`).join('')+`<button class="pri w" id="wb">Write the brief</button><button class="w" id="yp">You pick for me</button>`;
+ $('#app').title=j.title||'';$('#bk').onclick=newGame;
+ $('#app').onclick=e=>{const b=e.target.closest('[data-q]');if(!b)return;const i=+b.dataset.q;ans[i]=Qs[i].options[+b.dataset.k];$$('[data-q="'+i+'"]').forEach(x=>x.classList.toggle('on',x===b))};
+ $('#yp').onclick=()=>brief(j.title);$('#wb').onclick=()=>brief(j.title);
+}
+const $$=s=>[...document.querySelectorAll(s)];
+async function brief(title){
+ busy('Writing the one-page brief…');
+ try{const t=await ai(B_SYS,[{role:'user',content:'Idea: '+idea+'\n\nChoices:\n'+Qs.map((q,i)=>'- '+q.q+' → '+ans[i]).join('\n')}],3000);idle();briefScreen(t.trim(),title)}catch(e){fail(e)}
+}
+function briefScreen(md,title){view='brief';
+ $('#app').innerHTML=`<div class="top"><button id="bk">←</button><h2>Your brief</h2></div><div class="card"><p class="mu">Read it and change anything you like. Then build.</p><textarea id="bt" style="min-height:300px">${esc(md)}</textarea><button class="pri w" id="bd">Build the game</button></div>`;
+ $('#bk').onclick=()=>questions({title,questions:Qs});
+ $('#bd').onclick=async()=>{const b=$('#bt').value;busy('Building your game… this can take a minute or two');
+  try{const html=extractHTML(await ai(BUILD_SYS,[{role:'user',content:'Game brief:\n'+b+'\n\nBuild the game now.'}],16000));idle();
+   G={id:'g'+Date.now().toString(36),title:(/^#\s*(.+)/m.exec(b)||[])[1]||title||'My game',idea,brief:b,versions:[{t:Date.now(),note:'First build',html}],cur:0};saveG();gameScreen()}catch(e){fail(e)}};
+}
+function saveG(){kv.set('g_'+G.id,G);games=games.filter(g=>g.id!==G.id);games.unshift({id:G.id,title:G.title,t:Date.now()});kv.set('games',games)}
+function openGame(id){G=kv.get('g_'+id);if(G)gameScreen();else alert('Could not open that game.')}
+function addVersion(html,note){G.versions.push({t:Date.now(),note,html});G.cur=G.versions.length-1;saveG()}
+function slug(s){return (s||'game').toLowerCase().replace(/[^a-z0-9]+/g,'').slice(0,16)||'game'}
+function gameScreen(){view='game';errs=[];const v=G.versions[G.cur];
+ $('#app').innerHTML=`<div class="top"><button id="bk">←</button><b>${esc(G.title)}</b><span class="mu">v${G.cur+1}/${G.versions.length}</span></div>
+ <div id="fw"><iframe id="fr" sandbox="allow-scripts allow-same-origin"></iframe><button id="fx">⛶ Full screen</button></div><div id="er"></div>
+ <div class="card"><label>Change it: say what you want</label><textarea id="rq" placeholder="e.g. make the enemies slower and add a combo counter"></textarea><button class="pri w" id="go">Apply change</button></div>
+ <div class="card"><b>Versions</b><div class="mu">Tap one to go back to it.</div>${G.versions.map((x,i)=>`<button data-v="${i}" class="${i===G.cur?'on':''}">v${i+1}</button>`).join('')}<div class="mu">${esc(v.note)}</div></div>
+ <div class="card"><b>Make an APK</b><label>App name</label><input id="an" value="${esc(G.title)}"><label>Package name (unique per game)</label><input id="pk" value="com.studio.${slug(G.title)}" autocapitalize="none">
+ <button class="pri w" id="mk">Build APK</button><button class="w" id="ins">Install last build</button><div id="bs" class="mu" style="margin-top:6px"></div></div>
+ <div class="card"><b>Brief</b><pre>${esc(G.brief)}</pre></div>`;
+ $('#fr').srcdoc=hook(v.html);
+ $('#bk').onclick=home;
+ $('#fx').onclick=()=>{const w=$('#fw');w.classList.toggle('fs');$('#fx').textContent=w.classList.contains('fs')?'✕ Close':'⛶ Full screen'};
+ $('#go').onclick=()=>change($('#rq').value.trim());
+ $('#mk').onclick=()=>{$('#bs').textContent='';N.build(v.html,$('#an').value,$('#pk').value.trim())};$('#ins').onclick=()=>N.install();
+ $('#app').onclick=e=>{const b=e.target.closest('[data-v]');if(b){G.cur=+b.dataset.v;saveG();gameScreen()}const f=e.target.closest('#fix');if(f)change('Fix these errors without changing anything else:\n'+errs.join('\n'),true)};
+}
+async function change(req,isFix){if(!req)return;const v=G.versions[G.cur];busy(isFix?'Fixing the problems…':'Applying your change…');
+ try{const html=extractHTML(await ai(CHANGE_SYS,[{role:'user',content:'BRIEF:\n'+G.brief+'\n\nCURRENT GAME:\n'+v.html+'\n\nREQUEST:\n'+req}],16000));idle();addVersion(html,isFix?'Auto-fix':req.slice(0,80));gameScreen()}catch(e){fail(e)}}
+window.addEventListener('message',e=>{if(!e.data||!e.data.gferr||view!=='game')return;const m=String(e.data.gferr);if(!errs.includes(m)&&errs.length<5)errs.push(m);
+ $('#er').innerHTML='<div class="card"><span class="err">⚠ '+errs.length+' problem'+(errs.length>1?'s':'')+' found while running:</span><pre>'+esc(errs.join('\n'))+'</pre><button class="pri" id="fix">Auto-fix</button></div>'});
+window.back=()=>{if($('#fw')&&$('#fw').classList.contains('fs')){$('#fx').click();return true}if(view!=='home'){home();return true}return false};
+window.__t={extractHTML,extractJSON,home,settings,newGame,questions,briefScreen,hook};
+home();
+</script></body></html>
