@@ -1,0 +1,4 @@
+build/
+.gradle/
+editor/src/main/assets/player.apk
+editor/src/main/assets/sign.p12
