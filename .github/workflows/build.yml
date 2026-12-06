@@ -1,0 +1,34 @@
+name: Build Game Studio
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check that every file was uploaded
+        run: |
+          for f in editor/build.gradle.kts player/build.gradle.kts editor/src/main/AndroidManifest.xml player/src/main/AndroidManifest.xml editor/src/main/res/xml/paths.xml editor/src/main/assets/studio/index.html editor/src/main/java/com/gameforge/editor/ApkTool.kt editor/src/main/java/com/gameforge/editor/MainActivity.kt editor/src/main/java/com/gameforge/editor/Net.kt player/src/main/java/com/gameforge/player/PlayerActivity.kt; do
+            test -f "$f" || { echo "::error::Missing file: $f (upload it and run again)"; exit 1; }
+          done
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - uses: gradle/actions/setup-gradle@v3
+        with: { gradle-version: "8.7" }
+      - name: Build player (template for exported games)
+        run: gradle :player:assembleDebug --no-daemon
+      - name: Embed player + signing key into editor
+        run: |
+          mkdir -p editor/src/main/assets
+          cp player/build/outputs/apk/debug/player-debug.apk editor/src/main/assets/player.apk
+          keytool -genkeypair -alias gf -keyalg RSA -keysize 2048 -validity 36500 \
+            -storetype PKCS12 -keystore editor/src/main/assets/sign.p12 \
+            -storepass gameforge -keypass gameforge -dname "CN=GameForge" \
+            -J-Dkeystore.pkcs12.legacy
+      - name: Build editor
+        run: gradle :editor:assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GameStudio
+          path: editor/build/outputs/apk/debug/editor-debug.apk
